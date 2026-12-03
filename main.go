@@ -1,0 +1,432 @@
+package main
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"html"
+	"io"
+	"log"
+	"net/http"
+	"net/url"
+	"os"
+	"path/filepath"
+	"regexp"
+	"sort"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+)
+
+type Story struct {
+	ID        string    `json:"id"`
+	Title     string    `json:"title"`
+	URL       string    `json:"url"`
+	By        string    `json:"by"`
+	Source    string    `json:"source"`
+	SourceID  string    `json:"sourceId"`
+	Points    int       `json:"points"`
+	Comments  int       `json:"comments"`
+	Published time.Time `json:"published"`
+	Summary   string    `json:"summary"`
+}
+
+type Feed struct {
+	Name string `json:"name"`
+	URL  string `json:"url"`
+}
+type Store struct {
+	Feeds []Feed          `json:"feeds"`
+	Saved map[string]bool `json:"saved"`
+}
+type App struct {
+	mu     sync.Mutex
+	store  Store
+	path   string
+	client *http.Client
+}
+
+var defaults = []Feed{
+	{Name: "Hacker News", URL: "https://news.ycombinator.com/"},
+	{Name: "The Verge", URL: "https://www.theverge.com/rss/index.xml"},
+	{Name: "Ars Technica", URL: "https://feeds.arstechnica.com/arstechnica/index"},
+	{Name: "GitHub Blog", URL: "https://github.blog/feed/"},
+}
+
+func main() {
+	dataDir, err := os.UserConfigDir()
+	if err != nil {
+		log.Fatal(err)
+	}
+	if override := os.Getenv("TLDR_DATA_DIR"); override != "" {
+		dataDir = override
+	} else {
+		dataDir = filepath.Join(dataDir, "tldr")
+	}
+	if err := os.MkdirAll(dataDir, 0700); err != nil {
+		log.Fatal(err)
+	}
+	a := &App{path: filepath.Join(dataDir, "library.json"), client: &http.Client{Timeout: 12 * time.Second}}
+	a.load()
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /", a.home)
+	mux.HandleFunc("GET /api/stories", a.stories)
+	mux.HandleFunc("GET /api/feeds", a.getFeeds)
+	mux.HandleFunc("POST /api/feeds", a.addFeed)
+	mux.HandleFunc("DELETE /api/feeds", a.deleteFeed)
+	mux.HandleFunc("POST /api/saved", a.toggleSaved)
+	mux.HandleFunc("GET /api/saved", a.getSaved)
+	port := "8787"
+	if override := os.Getenv("TLDR_PORT"); override != "" {
+		n, err := strconv.Atoi(override)
+		if err != nil || n < 1 || n > 65535 {
+			log.Fatalf("TLDR_PORT must be a number from 1 to 65535, got %q", override)
+		}
+		port = override
+	}
+	addr := "127.0.0.1:" + port
+	log.Printf("TLDR is ready at http://%s", addr)
+	log.Fatal(http.ListenAndServe(addr, mux))
+}
+
+func (a *App) load() {
+	b, err := os.ReadFile(a.path)
+	if err == nil {
+		_ = json.Unmarshal(b, &a.store)
+	}
+	if a.store.Feeds == nil {
+		a.store.Feeds = append([]Feed{}, defaults...)
+	}
+	if a.store.Saved == nil {
+		a.store.Saved = map[string]bool{}
+	}
+}
+
+func (a *App) persist() error {
+	b, err := json.MarshalIndent(a.store, "", "  ")
+	if err != nil {
+		return err
+	}
+	return os.WriteFile(a.path, b, 0600)
+}
+
+func (a *App) home(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	_, _ = io.WriteString(w, page)
+}
+
+func (a *App) getFeeds(w http.ResponseWriter, r *http.Request) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	writeJSON(w, a.store.Feeds)
+}
+
+func (a *App) addFeed(w http.ResponseWriter, r *http.Request) {
+	var f Feed
+	if err := json.NewDecoder(r.Body).Decode(&f); err != nil {
+		http.Error(w, "Invalid feed", 400)
+		return
+	}
+	f.URL = strings.TrimSpace(f.URL)
+	f.Name = strings.TrimSpace(f.Name)
+	u, err := url.ParseRequestURI(f.URL)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") {
+		http.Error(w, "Enter a valid http or https feed URL", 400)
+		return
+	}
+	if f.Name == "" {
+		f.Name = u.Hostname()
+	}
+	if _, err := a.rss(f); err != nil {
+		http.Error(w, "Could not read that feed: "+err.Error(), 400)
+		return
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	for _, old := range a.store.Feeds {
+		if old.URL == f.URL {
+			http.Error(w, "Feed already added", 409)
+			return
+		}
+	}
+	a.store.Feeds = append(a.store.Feeds, f)
+	if err := a.persist(); err != nil {
+		http.Error(w, "Could not save feed", 500)
+		return
+	}
+	writeJSON(w, f)
+}
+
+func (a *App) deleteFeed(w http.ResponseWriter, r *http.Request) {
+	feedURL := r.URL.Query().Get("url")
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if feedURL == defaults[0].URL {
+		http.Error(w, "Hacker News cannot be removed", 400)
+		return
+	}
+	filtered := make([]Feed, 0, len(a.store.Feeds))
+	for _, f := range a.store.Feeds {
+		if f.URL != feedURL {
+			filtered = append(filtered, f)
+		}
+	}
+	a.store.Feeds = filtered
+	if err := a.persist(); err != nil {
+		http.Error(w, "Could not save changes", 500)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (a *App) toggleSaved(w http.ResponseWriter, r *http.Request) {
+	id := r.URL.Query().Get("id")
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.store.Saved[id] {
+		delete(a.store.Saved, id)
+	} else {
+		a.store.Saved[id] = true
+	}
+	if err := a.persist(); err != nil {
+		http.Error(w, "Could not save article", 500)
+		return
+	}
+	writeJSON(w, map[string]bool{"saved": a.store.Saved[id]})
+}
+
+func (a *App) getSaved(w http.ResponseWriter, r *http.Request) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	writeJSON(w, a.store.Saved)
+}
+
+func writeJSON(w http.ResponseWriter, v any) {
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(v)
+}
+
+func (a *App) stories(w http.ResponseWriter, r *http.Request) {
+	a.mu.Lock()
+	feeds := append([]Feed(nil), a.store.Feeds...)
+	saved := a.store.Saved
+	a.mu.Unlock()
+	wanted := r.URL.Query().Get("source")
+	all := make([]Story, 0, 100)
+	type result struct{ stories []Story }
+	results := make(chan result, len(feeds))
+	var wg sync.WaitGroup
+	for i, f := range feeds {
+		if wanted != "all" && wanted != "" && fmt.Sprint(i) != wanted {
+			continue
+		}
+		wg.Add(1)
+		go func(f Feed) {
+			defer wg.Done()
+			var stories []Story
+			var err error
+			if f.URL == defaults[0].URL {
+				stories, err = a.hackerNews()
+			} else {
+				stories, err = a.rss(f)
+			}
+			if err == nil {
+				results <- result{stories: stories}
+			}
+		}(f)
+	}
+	go func() { wg.Wait(); close(results) }()
+	for result := range results {
+		all = append(all, result.stories...)
+	}
+	if wanted == "saved" {
+		all = all[:0]
+		// Saved IDs are resolved from current feeds; an unavailable item stays safely bookmarked.
+		for _, f := range feeds {
+			var s []Story
+			var e error
+			if f.URL == defaults[0].URL {
+				s, e = a.hackerNews()
+			} else {
+				s, e = a.rss(f)
+			}
+			if e == nil {
+				all = append(all, s...)
+			}
+		}
+		filtered := all[:0]
+		for _, s := range all {
+			if saved[s.ID] {
+				filtered = append(filtered, s)
+			}
+		}
+		all = filtered
+	}
+	for i := range all {
+		all[i].Summary = plain(all[i].Summary)
+	}
+	sort.SliceStable(all, func(i, j int) bool { return all[i].Published.After(all[j].Published) })
+	writeJSON(w, all)
+}
+
+type hnItem struct {
+	ID          int    `json:"id"`
+	Title       string `json:"title"`
+	URL         string `json:"url"`
+	By          string `json:"by"`
+	Score       int    `json:"score"`
+	Descendants int    `json:"descendants"`
+	Time        int64  `json:"time"`
+}
+
+func (a *App) hackerNews() ([]Story, error) {
+	var ids []int
+	if err := a.fetchJSON("https://hacker-news.firebaseio.com/v0/topstories.json?print=pretty", &ids); err != nil {
+		return nil, err
+	}
+	if len(ids) > 30 {
+		ids = ids[:30]
+	}
+	sem := make(chan struct{}, 8)
+	out := make(chan Story, len(ids))
+	var wg sync.WaitGroup
+	for _, id := range ids {
+		wg.Add(1)
+		go func(id int) {
+			defer wg.Done()
+			sem <- struct{}{}
+			defer func() { <-sem }()
+			var item hnItem
+			if a.fetchJSON(fmt.Sprintf("https://hacker-news.firebaseio.com/v0/item/%d.json", id), &item) == nil {
+				link := item.URL
+				if link == "" {
+					link = fmt.Sprintf("https://news.ycombinator.com/item?id=%d", id)
+				}
+				out <- Story{ID: fmt.Sprintf("hn-%d", id), Title: item.Title, URL: link, By: item.By, Source: "Hacker News", SourceID: "0", Points: item.Score, Comments: item.Descendants, Published: time.Unix(item.Time, 0)}
+			}
+		}(id)
+	}
+	go func() { wg.Wait(); close(out) }()
+	items := make([]Story, 0, len(ids))
+	for s := range out {
+		items = append(items, s)
+	}
+	return items, nil
+}
+
+var blocks = regexp.MustCompile(`(?is)<(item|entry)\b[^>]*>(.*?)</(item|entry)\s*>`)
+var tags = regexp.MustCompile(`(?is)<[^>]*>`)
+var cdata = regexp.MustCompile(`(?is)<!\[CDATA\[(.*?)\]\]>`)
+var linkTag = regexp.MustCompile(`(?is)<link\b([^>]*)>`)
+var hrefAttr = regexp.MustCompile(`(?i)href\s*=\s*["']([^"']+)["']`)
+var relAttr = regexp.MustCompile(`(?i)rel\s*=\s*["']([^"']+)["']`)
+
+func value(block, name string) string {
+	re := regexp.MustCompile(`(?is)<(?:[\w.-]+:)?` + name + `\b[^>]*>(.*?)</(?:[\w.-]+:)?` + name + `\s*>`)
+	m := re.FindStringSubmatch(block)
+	if len(m) < 2 {
+		return ""
+	}
+	return html.UnescapeString(strings.TrimSpace(m[1]))
+}
+
+func (a *App) rss(f Feed) ([]Story, error) {
+	req, err := http.NewRequest("GET", f.URL, nil)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("User-Agent", "TLDR Reader/1.0 (+local personal reader)")
+	resp, err := a.client.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return nil, errors.New(resp.Status)
+	}
+	b, err := io.ReadAll(io.LimitReader(resp.Body, 5<<20))
+	if err != nil {
+		return nil, err
+	}
+	var out []Story
+	for _, m := range blocks.FindAllStringSubmatch(string(b), -1) {
+		block, kind := m[2], strings.ToLower(m[1])
+		title, link, id := value(block, "title"), value(block, "link"), value(block, "guid")
+		author, published, summary := value(block, "creator"), value(block, "pubDate"), value(block, "description")
+		if author == "" {
+			author = value(block, "author")
+		}
+		if kind == "entry" {
+			if v := value(block, "updated"); v != "" {
+				published = v
+			}
+			if summary == "" {
+				summary = value(block, "summary")
+			}
+			if summary == "" {
+				summary = value(block, "content")
+			}
+			for _, lm := range linkTag.FindAllStringSubmatch(block, -1) {
+				attrs := lm[1]
+				hm := hrefAttr.FindStringSubmatch(attrs)
+				if len(hm) > 1 {
+					link = hm[1]
+					rm := relAttr.FindStringSubmatch(attrs)
+					if len(rm) < 2 || rm[1] == "alternate" {
+						break
+					}
+				}
+			}
+			id = value(block, "id")
+		}
+		if link == "" {
+			link = id
+		}
+		if !validArticleURL(link) {
+			continue
+		}
+		key := link
+		if key == "" {
+			key = title
+		}
+		pub, _ := parseTime(published)
+		out = append(out, Story{ID: "feed-" + f.Name + "-" + key, Title: plain(title), URL: link, By: plain(author), Source: f.Name, Summary: plain(summary), Published: pub})
+	}
+	for i := range out {
+		if out[i].Published.IsZero() {
+			out[i].Published = time.Now().Add(-time.Duration(i) * time.Minute)
+		}
+	}
+	return out, nil
+}
+
+func parseTime(s string) (time.Time, error) {
+	for _, layout := range []string{time.RFC1123Z, time.RFC1123, time.RFC822Z, time.RFC822, time.RFC3339, time.RFC3339Nano, "Mon, 02 Jan 2006 15:04:05 -0700"} {
+		if t, e := time.Parse(layout, s); e == nil {
+			return t, nil
+		}
+	}
+	return time.Time{}, errors.New("unknown date")
+}
+func (a *App) fetchJSON(target string, dst any) error {
+	r, e := a.client.Get(target)
+	if e != nil {
+		return e
+	}
+	defer r.Body.Close()
+	if r.StatusCode < 200 || r.StatusCode >= 300 {
+		return errors.New(r.Status)
+	}
+	return json.NewDecoder(io.LimitReader(r.Body, 2<<20)).Decode(dst)
+}
+
+func plain(s string) string {
+	s = cdata.ReplaceAllString(s, "$1")
+	return strings.TrimSpace(strings.Join(strings.Fields(html.UnescapeString(tags.ReplaceAllString(s, " "))), " "))
+}
+
+func validArticleURL(raw string) bool {
+	u, err := url.Parse(raw)
+	return err == nil && u.Host != "" && (u.Scheme == "http" || u.Scheme == "https")
+}

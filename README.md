@@ -1,0 +1,45 @@
+# TLDR
+
+TLDR is a small, local-first tech news reader. It brings Hacker News and RSS or
+Atom publications into one clean reading view. Feeds and bookmarks are saved
+on your computer.
+
+## Run
+
+Requires Go 1.26 or newer.
+
+```sh
+go run .
+```
+
+Then open [http://localhost:8787](http://localhost:8787). The first launch adds
+Hacker News, The Verge, Ars Technica, and the GitHub Blog. Use the `+` beside
+Sources to add another publication with its RSS or Atom URL. Bookmarks and
+feed choices are stored in your operating system's app config directory under
+`tldr/library.json`.
+
+To use a different port, set `TLDR_PORT`:
+
+```sh
+TLDR_PORT=9000 go run .
+```
+
+## Install
+
+To install `tldr` as a command, run this from the repository root:
+
+```sh
+go install .
+```
+
+Then start it from anywhere:
+
+```sh
+tldr
+```
+
+As with `go run .`, open [http://localhost:8787](http://localhost:8787), or the
+port set in `TLDR_PORT`.
+
+`go install` puts the binary in `$(go env GOPATH)/bin` (or `$GOBIN` if set).
+Make sure that directory is on your `PATH`.
