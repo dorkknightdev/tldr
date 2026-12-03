@@ -7,9 +7,16 @@
   <title>TLDR — Read the signal</title>
   <script>
     (() => {
+      // Storage can be blocked (private modes, site-data settings), and then
+      // every localStorage call throws. Keep the choice in memory instead so
+      // the theme still works for this visit and nothing else breaks.
+      let pref = null;
+      try {
+        pref = localStorage.getItem('tldr-theme')
+      } catch {}
       const m = matchMedia('(prefers-color-scheme: dark)'),
         set = () => {
-          let t = localStorage.getItem('tldr-theme') || (m.matches ? 'dark' : 'light');
+          let t = pref || (m.matches ? 'dark' : 'light');
           document.documentElement.dataset.theme = t;
           document.querySelector('meta[name=theme-color]').content = t === 'dark' ? '#151714' : '#f7f7f4';
           let b = document.getElementById('theme');
@@ -20,6 +27,14 @@
         };
       m.addEventListener('change', set);
       window.setTheme = set;
+      // Saves an explicit choice, or clears it (null) to follow the OS again.
+      window.saveTheme = v => {
+        pref = v;
+        try {
+          v ? localStorage.setItem('tldr-theme', v) : localStorage.removeItem('tldr-theme')
+        } catch {}
+        set()
+      };
       set()
     })()
   </script>
@@ -356,7 +371,7 @@
         $('#stories').innerHTML = `<div class="empty"><strong>${search?'No matches':view==='saved'?'Your reading list is quiet':'Nothing in the feed yet'}</strong>${search?'Try a different search.':view==='saved'?'Save an article with the bookmark icon to keep it here.':'Pull down for a fresh batch of stories.'}</div>`;
         return
       }
-      $('#stories').innerHTML = list.map((s, i) => `<article class="story" style="animation-delay:${Math.min(i,8)*35}ms"><div class="rank">${String(i+1).padStart(2,'0')}</div><div><div class="story-top"><span class="source">${esc(s.source)}</span><span class="dotsep">·</span><span class="time">${ago(s.published)}</span></div><h2><a href="${esc(s.url)}" target="_blank" rel="noopener">${esc(s.title)}</a></h2>${s.summary?`<p class="story-summary">${esc(s.summary).slice(0,260)}${s.summary.length>260?'…':''}</p>`:''}<div class="story-foot">${s.points?`<span class="meta">↗ <b>${s.points}</b> points</span>`:''}${s.comments?`<span class="meta">◌ <b>${s.comments}</b> comments</span>`:''}${s.by?`<span>by ${esc(s.by)}</span>`:''}<span class="story-actions"><button class="action ${saved[s.id]?'saved':''}" data-save="${esc(s.id)}" title="${saved[s.id]?'Remove from':'Save to'} reading list">${saved[s.id]?'◆':'◇'}</button><button class="action" title="Open article" onclick="window.open('${esc(s.url)}','_blank','noopener')">↗</button></span></div></div></article>`).join('');
+      $('#stories').innerHTML = list.map((s, i) => `<article class="story" style="animation-delay:${Math.min(i,8)*35}ms"><div class="rank">${String(i+1).padStart(2,'0')}</div><div><div class="story-top"><span class="source">${esc(s.source)}</span><span class="dotsep">·</span><span class="time">${ago(s.published)}</span></div><h2><a href="${esc(s.url)}" target="_blank" rel="noopener">${esc(s.title)}</a></h2>${s.summary?`<p class="story-summary">${esc(s.summary).slice(0,260)}${s.summary.length>260?'…':''}</p>`:''}<div class="story-foot">${s.points?`<span class="meta">↗ <b>${s.points}</b> points</span>`:''}${s.comments?`<span class="meta">◌ <b>${s.comments}</b> comments</span>`:''}${s.by?`<span>by ${esc(s.by)}</span>`:''}<span class="story-actions"><button class="action ${saved[s.id]?'saved':''}" data-save="${esc(s.id)}" title="${saved[s.id]?'Remove from':'Save to'} reading list">${saved[s.id]?'◆':'◇'}</button><button class="action" title="Open article" data-open="${esc(s.url)}">↗</button></span></div></div></article>`).join('');
       $$('[data-save]').forEach(b => b.onclick = async () => {
         let res = await fetch('/api/saved?id=' + encodeURIComponent(b.dataset.save), { method: 'POST' }).then(r => r.json());
         saved[b.dataset.save] = res.saved;
@@ -365,7 +380,10 @@
           stories = stories.filter(s => s.id !== b.dataset.save)
         }
         render()
-      })
+      });
+      // The URL stays data (dataset decodes the escaped attribute) and is never
+      // pasted into inline script, so a quote in a feed's link can't run code.
+      $$('[data-open]').forEach(b => b.onclick = () => window.open(b.dataset.open, '_blank', 'noopener'))
     }
 
     async function boot() {
@@ -401,8 +419,7 @@
     $('#theme').onclick = () => {
       let next = document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark',
         sys = matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
-      next === sys ? localStorage.removeItem('tldr-theme') : localStorage.setItem('tldr-theme', next);
-      setTheme()
+      saveTheme(next === sys ? null : next)
     };
     setTheme();
     $('#refresh').onclick = () => {
