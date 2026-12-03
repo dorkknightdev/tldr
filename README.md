@@ -24,6 +24,13 @@ To use a different port, set `TLDR_PORT`:
 TLDR_PORT=9000 go run .
 ```
 
+To keep `library.json` in a different folder, set `TLDR_DATA_DIR`. The file is
+saved directly in that folder, with no `tldr` subfolder:
+
+```sh
+TLDR_DATA_DIR=~/tldr-data go run .
+```
+
 ## Install
 
 To install `tldr` as a command, run this from the repository root:
