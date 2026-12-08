@@ -73,7 +73,15 @@ var defaults = []Feed{
 }
 
 // originalDefaults is how many of defaults existed before libraries recorded
-// OfferedDefaults. A library without that record started with these.
+// OfferedDefaults. A library without that record is treated as having been
+// offered these.
+//
+// One-time exception: a library created by the release that first added
+// BleepingComputer started with all five defaults but has no record either.
+// It can't be told apart from an older library upgraded by that release,
+// which never got BleepingComputer, so if its reader removed
+// BleepingComputer, it comes back once. From then on it is recorded and
+// stays removed.
 const originalDefaults = 4
 
 func main() {
