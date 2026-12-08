@@ -145,21 +145,28 @@ func migrateSaved(saved map[string]bool, feeds []Feed) map[string]bool {
 
 // oldLink returns the article link from the "<feed name>-<link>" part of an
 // old ID. Names can contain "-" and can even be URLs, so a current feed name
-// is matched first. For a feed that has since been removed, it falls back to
-// the first "-" followed by an article URL.
+// is matched first. An ID that is already just a link (saved by a build that
+// used the new IDs but didn't record a version yet) is kept. For a feed that
+// has since been removed, it falls back to the first "-" followed by an
+// article URL. Anything else is returned unchanged rather than cut down.
 func oldLink(rest string, names []string) string {
 	for _, n := range names {
 		if link, ok := strings.CutPrefix(rest, n+"-"); ok && validArticleURL(link) {
 			return link
 		}
 	}
-	for i := strings.Index(rest, "-"); i >= 0; i = strings.Index(rest, "-") {
-		rest = rest[i+1:]
-		if validArticleURL(rest) {
+	if validArticleURL(rest) {
+		return rest
+	}
+	for s := rest; ; {
+		i := strings.Index(s, "-")
+		if i < 0 {
 			return rest
 		}
+		if s = s[i+1:]; validArticleURL(s) {
+			return s
+		}
 	}
-	return rest
 }
 
 func (a *App) persist() error {
