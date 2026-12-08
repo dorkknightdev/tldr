@@ -13,7 +13,9 @@ go run .
 ```
 
 Then open [http://localhost:8787](http://localhost:8787). The first launch adds
-Hacker News, The Verge, Ars Technica, the GitHub Blog, and BleepingComputer. Use
+Hacker News, The Verge, Ars Technica, the GitHub Blog, and BleepingComputer. When
+a newer version adds a default source, your existing library gets it the next
+time TLDR starts. A default you've removed doesn't come back. Use
 the `+` beside Sources to add another publication with its RSS or Atom URL, or
 just its website address if the site advertises a feed. Hover over a source and
 use ✎ to rename it or change its feed URL, or × to remove it. Bookmarks and

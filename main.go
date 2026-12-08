@@ -44,6 +44,10 @@ type Store struct {
 	Version int             `json:"version"`
 	Feeds   []Feed          `json:"feeds"`
 	Saved   map[string]bool `json:"saved"`
+	// OfferedDefaults lists the URLs of default sources this library has
+	// already been given, so a new default is added once and a default the
+	// reader removed doesn't come back.
+	OfferedDefaults []string `json:"offeredDefaults"`
 }
 
 // storeVersion is the current library.json format. Version 1 changed feed
@@ -57,6 +61,9 @@ type App struct {
 	client *http.Client
 }
 
+// defaults are the sources a new library starts with. Existing libraries get
+// any default they haven't been offered yet the next time the app starts, so
+// add new ones to the end.
 var defaults = []Feed{
 	{Name: "Hacker News", URL: "https://news.ycombinator.com/"},
 	{Name: "The Verge", URL: "https://www.theverge.com/rss/index.xml"},
@@ -64,6 +71,10 @@ var defaults = []Feed{
 	{Name: "GitHub Blog", URL: "https://github.blog/feed/"},
 	{Name: "BleepingComputer", URL: "https://www.bleepingcomputer.com/feed/"},
 }
+
+// originalDefaults is how many of defaults existed before libraries recorded
+// OfferedDefaults. A library without that record started with these.
+const originalDefaults = 4
 
 func main() {
 	dataDir, err := os.UserConfigDir()
@@ -112,16 +123,54 @@ func (a *App) load() {
 		a.store.Saved = map[string]bool{}
 	}
 	if !loaded {
-		// A new library already uses the current format. (An unreadable file
-		// is left alone until the next change, as before.)
+		// A new library already uses the current format and has every
+		// default. (An unreadable file is left alone until the next change,
+		// as before.)
 		a.store.Version = storeVersion
-	} else if a.store.Version < 1 {
+		for _, d := range defaults {
+			a.store.OfferedDefaults = append(a.store.OfferedDefaults, d.URL)
+		}
+		return
+	}
+	changed := false
+	if a.store.Version < 1 {
 		a.store.Saved = migrateSaved(a.store.Saved, a.store.Feeds)
 		a.store.Version = storeVersion
+		changed = true
+	}
+	if a.store.OfferedDefaults == nil {
+		for _, d := range defaults[:originalDefaults] {
+			a.store.OfferedDefaults = append(a.store.OfferedDefaults, d.URL)
+		}
+		changed = true
+	}
+	if a.addNewDefaults() {
+		changed = true
+	}
+	if changed {
 		if err := a.persist(); err != nil {
-			log.Printf("could not save updated bookmarks: %v", err)
+			log.Printf("could not save updated library: %v", err)
 		}
 	}
+}
+
+// addNewDefaults adds each default source the library hasn't been offered
+// yet, unless a source with that URL is already there, and records it as
+// offered. It reports whether anything changed.
+func (a *App) addNewDefaults() bool {
+	changed := false
+	for _, d := range defaults {
+		if slices.Contains(a.store.OfferedDefaults, d.URL) {
+			continue
+		}
+		if !slices.ContainsFunc(a.store.Feeds, func(f Feed) bool { return f.URL == d.URL }) {
+			a.store.Feeds = append(a.store.Feeds, d)
+			log.Printf("added new default source %s", d.Name)
+		}
+		a.store.OfferedDefaults = append(a.store.OfferedDefaults, d.URL)
+		changed = true
+	}
+	return changed
 }
 
 // migrateSaved converts bookmarks from the old feed story ID format,
