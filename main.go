@@ -7,6 +7,7 @@ import (
 	"html"
 	"io"
 	"log"
+	"mime"
 	"net/http"
 	"net/url"
 	"os"
@@ -458,7 +459,10 @@ var cdata = regexp.MustCompile(`(?is)<!\[CDATA\[(.*?)\]\]>`)
 var linkTag = regexp.MustCompile(`(?is)<link\b([^>]*)>`)
 var hrefAttr = regexp.MustCompile(`(?i)href\s*=\s*["']([^"']+)["']`)
 var relAttr = regexp.MustCompile(`(?i)rel\s*=\s*["']([^"']+)["']`)
-var typeAttr = regexp.MustCompile(`(?i)type\s*=\s*["']([^"']+)["']`)
+
+// htmlAttrs matches name=value attributes in an HTML tag. HTML allows values
+// in double quotes, single quotes, or no quotes at all.
+var htmlAttrs = regexp.MustCompile(`(?is)(?:^|\s)([\w:-]+)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>]+))`)
 
 func value(block, name string) string {
 	re := regexp.MustCompile(`(?is)<(?:[\w.-]+:)?` + name + `\b[^>]*>(.*?)</(?:[\w.-]+:)?` + name + `\s*>`)
@@ -473,15 +477,17 @@ func value(block, name string) string {
 // home page loads fine but has no stories, so when given one it follows the
 // page's <link rel="alternate"> feed link instead of saving an empty source.
 func (a *App) resolveFeed(f Feed) (Feed, error) {
-	b, err := a.fetchPage(f.URL)
+	b, final, err := a.fetchPage(f.URL)
 	if err != nil {
 		return f, err
 	}
 	if len(parseFeed(f, b)) > 0 {
 		return f, nil
 	}
-	if alt := feedLink(b, f.URL); alt != "" && alt != f.URL {
-		if b, err := a.fetchPage(alt); err == nil && len(parseFeed(f, b)) > 0 {
+	// Relative links are resolved against the page's address after any
+	// redirects, as a browser would.
+	if alt := feedLink(b, final); alt != "" && alt != f.URL {
+		if b, _, err := a.fetchPage(alt); err == nil && len(parseFeed(f, b)) > 0 {
 			f.URL = alt
 			return f, nil
 		}
@@ -497,14 +503,20 @@ func feedLink(page []byte, base string) string {
 		return ""
 	}
 	for _, m := range linkTag.FindAllStringSubmatch(string(page), -1) {
-		rel, typ, href := relAttr.FindStringSubmatch(m[1]), typeAttr.FindStringSubmatch(m[1]), hrefAttr.FindStringSubmatch(m[1])
-		if rel == nil || typ == nil || href == nil || !strings.Contains(strings.ToLower(rel[1]), "alternate") {
+		attrs := map[string]string{}
+		for _, am := range htmlAttrs.FindAllStringSubmatch(m[1], -1) {
+			if name := strings.ToLower(am[1]); attrs[name] == "" {
+				attrs[name] = html.UnescapeString(am[2] + am[3] + am[4])
+			}
+		}
+		if !slices.Contains(strings.Fields(strings.ToLower(attrs["rel"])), "alternate") || attrs["href"] == "" {
 			continue
 		}
-		if t := strings.ToLower(typ[1]); t != "application/rss+xml" && t != "application/atom+xml" {
+		// The type may carry parameters, as in "application/rss+xml; charset=UTF-8".
+		if t, _, err := mime.ParseMediaType(attrs["type"]); err != nil || (t != "application/rss+xml" && t != "application/atom+xml") {
 			continue
 		}
-		u, err := b.Parse(html.UnescapeString(href[1]))
+		u, err := b.Parse(strings.TrimSpace(attrs["href"]))
 		if err == nil && validArticleURL(u.String()) {
 			return u.String()
 		}
@@ -513,28 +525,31 @@ func feedLink(page []byte, base string) string {
 }
 
 func (a *App) rss(f Feed) ([]Story, error) {
-	b, err := a.fetchPage(f.URL)
+	b, _, err := a.fetchPage(f.URL)
 	if err != nil {
 		return nil, err
 	}
 	return parseFeed(f, b), nil
 }
 
-func (a *App) fetchPage(target string) ([]byte, error) {
+// fetchPage downloads target and also returns the URL it ended up at after
+// redirects.
+func (a *App) fetchPage(target string) ([]byte, string, error) {
 	req, err := http.NewRequest("GET", target, nil)
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	req.Header.Set("User-Agent", "TLDR Reader/1.0 (+local personal reader)")
 	resp, err := a.client.Do(req)
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return nil, errors.New(resp.Status)
+		return nil, "", errors.New(resp.Status)
 	}
-	return io.ReadAll(io.LimitReader(resp.Body, 5<<20))
+	b, err := io.ReadAll(io.LimitReader(resp.Body, 5<<20))
+	return b, resp.Request.URL.String(), err
 }
 
 func parseFeed(f Feed, b []byte) []Story {
