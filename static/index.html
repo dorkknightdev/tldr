@@ -121,9 +121,10 @@
     .feedrow:nth-of-type(4) .feed-dot { background: #be684d }
     .feedrow:nth-of-type(5) .feed-dot { background: #7d8f6b }
     .feedname { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; flex: 1 }
-    .feed-remove { opacity: 0; border: 0; background: transparent; color: var(--faint); padding: 2px 4px; border-radius: 4px }
-    .feedrow:hover .feed-remove { opacity: 1 }
+    .feed-remove, .feed-edit { opacity: 0; border: 0; background: transparent; color: var(--faint); padding: 2px 4px; border-radius: 4px }
+    .feedrow:hover .feed-remove, .feedrow:hover .feed-edit, .feedrow:focus-within .feed-edit, .feedrow:focus-within .feed-remove { opacity: 1 }
     .feed-remove:hover { background: var(--hover-strong); color: var(--danger) }
+    .feed-edit:hover { background: var(--hover-strong); color: var(--green) }
     .side-bottom { margin-top: auto; border-top: 1px solid var(--line); padding-top: 15px; display: flex; align-items: center; gap: 9px; color: var(--muted); font-size: 11px }
     .pulse { width: 7px; height: 7px; background: #6ba37a; border-radius: 50%; box-shadow: 0 0 0 3px var(--pulse-ring) }
 
@@ -191,6 +192,7 @@
     .modal label { display: block; font: 10px var(--mono); color: var(--soft); text-transform: uppercase; letter-spacing: .08em; margin: 14px 0 6px }
     .modal input { width: 100%; border: 1px solid var(--line); border-radius: 6px; padding: 10px 11px; background: var(--surface); outline: 0; font-size: 12px }
     .modal input:focus { border-color: var(--focus) }
+    .modal input:disabled { color: var(--muted) }
     .modal-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 20px }
     .modal-actions button { border: 1px solid var(--line); background: var(--surface); border-radius: 6px; padding: 9px 13px; font-size: 12px }
     .modal-actions .primary { color: var(--on-accent); background: var(--green); border-color: var(--green) }
@@ -276,15 +278,15 @@
   <div class="toast" id="toast"></div>
   <div class="modal-backdrop" id="modal">
     <form class="modal" id="feedForm">
-      <h2>Add a publication</h2>
-      <p>Bring your favorite corner of the internet into your reading list.</p>
+      <h2 id="modalTitle">Add a publication</h2>
+      <p id="modalText">Bring your favorite corner of the internet into your reading list.</p>
       <label for="feedName">Publication name</label>
       <input id="feedName" placeholder="e.g. Stratechery">
       <label for="feedURL">RSS or Atom feed URL</label>
       <input id="feedURL" type="url" required placeholder="https://example.com/feed.xml">
       <div class="modal-actions">
         <button type="button" id="cancel">Cancel</button>
-        <button class="primary">Add feed</button>
+        <button class="primary" id="modalSubmit">Add feed</button>
       </div>
     </form>
   </div>
@@ -320,15 +322,19 @@
     }
 
     function renderFeeds() {
-      $('#feedList').innerHTML = feeds.map((f, i) => `<button class="feedrow" data-source="${i}" title="${esc(f.name)}"><i class="feed-dot"></i><span class="feedname">${esc(f.name)}</span>${f.url==='https://news.ycombinator.com/'?'':'<span class="feed-remove" role="button" title="Remove publication">×</span>'}</button>`).join('');
+      $('#feedList').innerHTML = feeds.map((f, i) => `<button class="feedrow" data-source="${i}" title="${esc(f.name)}"><i class="feed-dot"></i><span class="feedname">${esc(f.name)}</span><span class="feed-edit" role="button" title="Edit publication">✎</span>${f.url==='https://news.ycombinator.com/'?'':'<span class="feed-remove" role="button" title="Remove publication">×</span>'}</button>`).join('');
       $$('.feedrow').forEach(b => {
         b.onclick = e => {
-          if (e.target.classList.contains('feed-remove')) return;
+          if (e.target.matches('.feed-remove, .feed-edit')) return;
           source = b.dataset.source;
           view = 'all';
           $$('.nav button').forEach(x => x.classList.toggle('active', x.dataset.view === 'all'));
           $$('.feedrow').forEach(x => x.style.background = x === b ? 'var(--hover)' : '');
           loadStories()
+        };
+        b.querySelector('.feed-edit').onclick = e => {
+          e.stopPropagation();
+          openModal(feeds[Number(b.dataset.source)])
         };
         let remove = b.querySelector('.feed-remove');
         if (remove) remove.onclick = async e => {
@@ -426,26 +432,52 @@
       loadStories();
       toast('Refreshing your feed')
     };
-    $('#addFeed').onclick = () => $('#modal').classList.add('open');
-    $('#cancel').onclick = () => $('#modal').classList.remove('open');
+    // The add form doubles as the edit form; editing holds the feed being
+    // changed, or null when adding a new one.
+    let editing = null;
+
+    function openModal(f = null) {
+      editing = f;
+      $('#feedForm').reset();
+      $('#modalTitle').textContent = f ? 'Edit publication' : 'Add a publication';
+      $('#modalText').textContent = f ? 'Rename this source or point it at a different feed.' : 'Bring your favorite corner of the internet into your reading list.';
+      $('#modalSubmit').textContent = f ? 'Save changes' : 'Add feed';
+      $('#feedName').value = f ? f.name : '';
+      $('#feedURL').value = f ? f.url : '';
+      // Hacker News is read through its API, so only its name can change.
+      $('#feedURL').disabled = !!f && f.url === 'https://news.ycombinator.com/';
+      $('#modal').classList.add('open');
+      $('#feedName').focus()
+    }
+
+    const closeModal = () => $('#modal').classList.remove('open');
+    $('#addFeed').onclick = () => openModal();
+    $('#cancel').onclick = closeModal;
     $('#modal').onclick = e => {
-      if (e.target.id === 'modal') $('#modal').classList.remove('open')
+      if (e.target.id === 'modal') closeModal()
     };
     $('#feedForm').onsubmit = async e => {
       e.preventDefault();
       let btn = e.submitter;
       btn.disabled = true;
+      let f = editing;
       try {
-        let r = await fetch('/api/feeds', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ Name: $('#feedName').value, URL: $('#feedURL').value }) });
+        let r = await fetch(f ? '/api/feeds?url=' + encodeURIComponent(f.url) : '/api/feeds', { method: f ? 'PUT' : 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ Name: $('#feedName').value, URL: $('#feedURL').value }) });
         if (!r.ok) throw Error(await r.text());
-        $('#feedForm').reset();
-        $('#modal').classList.remove('open');
-        await loadFeeds();
-        source = String(feeds.length - 1);
+        closeModal();
+        if (f) {
+          // Bookmarks for a renamed feed get new IDs on the server.
+          [feeds, saved] = await Promise.all([fetch('/api/feeds').then(r => r.json()), fetch('/api/saved').then(r => r.json())]);
+          renderFeeds();
+          if (source !== 'all') $(`.feedrow[data-source="${source}"]`)?.style.setProperty('background', 'var(--hover)')
+        } else {
+          await loadFeeds();
+          source = String(feeds.length - 1)
+        }
         loadStories();
-        toast('Publication added')
+        toast(f ? 'Publication updated' : 'Publication added')
       } catch (err) {
-        toast(String(err.message || 'Could not add feed'))
+        toast(String(err.message || (f ? 'Could not update feed' : 'Could not add feed')))
       } finally {
         btn.disabled = false
       }
