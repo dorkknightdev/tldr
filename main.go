@@ -61,6 +61,7 @@ var defaults = []Feed{
 	{Name: "The Verge", URL: "https://www.theverge.com/rss/index.xml"},
 	{Name: "Ars Technica", URL: "https://feeds.arstechnica.com/arstechnica/index"},
 	{Name: "GitHub Blog", URL: "https://github.blog/feed/"},
+	{Name: "BleepingComputer", URL: "https://www.bleepingcomputer.com/feed/"},
 }
 
 func main() {
@@ -204,7 +205,7 @@ func (a *App) addFeed(w http.ResponseWriter, r *http.Request) {
 	if f.Name == "" {
 		f.Name = u.Hostname()
 	}
-	if _, err := a.rss(f); err != nil {
+	if f, err = a.resolveFeed(f); err != nil {
 		http.Error(w, "Could not read that feed: "+err.Error(), 400)
 		return
 	}
@@ -249,7 +250,7 @@ func (a *App) updateFeed(w http.ResponseWriter, r *http.Request) {
 		f.Name = u.Hostname()
 	}
 	if f.URL != oldURL {
-		if _, err := a.rss(f); err != nil {
+		if f, err = a.resolveFeed(f); err != nil {
 			http.Error(w, "Could not read that feed: "+err.Error(), 400)
 			return
 		}
@@ -457,6 +458,7 @@ var cdata = regexp.MustCompile(`(?is)<!\[CDATA\[(.*?)\]\]>`)
 var linkTag = regexp.MustCompile(`(?is)<link\b([^>]*)>`)
 var hrefAttr = regexp.MustCompile(`(?i)href\s*=\s*["']([^"']+)["']`)
 var relAttr = regexp.MustCompile(`(?i)rel\s*=\s*["']([^"']+)["']`)
+var typeAttr = regexp.MustCompile(`(?i)type\s*=\s*["']([^"']+)["']`)
 
 func value(block, name string) string {
 	re := regexp.MustCompile(`(?is)<(?:[\w.-]+:)?` + name + `\b[^>]*>(.*?)</(?:[\w.-]+:)?` + name + `\s*>`)
@@ -467,8 +469,59 @@ func value(block, name string) string {
 	return html.UnescapeString(strings.TrimSpace(m[1]))
 }
 
+// resolveFeed checks that f.URL has stories before it is saved. A website's
+// home page loads fine but has no stories, so when given one it follows the
+// page's <link rel="alternate"> feed link instead of saving an empty source.
+func (a *App) resolveFeed(f Feed) (Feed, error) {
+	b, err := a.fetchPage(f.URL)
+	if err != nil {
+		return f, err
+	}
+	if len(parseFeed(f, b)) > 0 {
+		return f, nil
+	}
+	if alt := feedLink(b, f.URL); alt != "" && alt != f.URL {
+		if b, err := a.fetchPage(alt); err == nil && len(parseFeed(f, b)) > 0 {
+			f.URL = alt
+			return f, nil
+		}
+	}
+	return f, errors.New("no stories found there. Check that it is an RSS or Atom feed URL")
+}
+
+// feedLink returns the absolute URL of the first RSS or Atom feed an HTML
+// page advertises, or "" if it has none.
+func feedLink(page []byte, base string) string {
+	b, err := url.Parse(base)
+	if err != nil {
+		return ""
+	}
+	for _, m := range linkTag.FindAllStringSubmatch(string(page), -1) {
+		rel, typ, href := relAttr.FindStringSubmatch(m[1]), typeAttr.FindStringSubmatch(m[1]), hrefAttr.FindStringSubmatch(m[1])
+		if rel == nil || typ == nil || href == nil || !strings.Contains(strings.ToLower(rel[1]), "alternate") {
+			continue
+		}
+		if t := strings.ToLower(typ[1]); t != "application/rss+xml" && t != "application/atom+xml" {
+			continue
+		}
+		u, err := b.Parse(html.UnescapeString(href[1]))
+		if err == nil && validArticleURL(u.String()) {
+			return u.String()
+		}
+	}
+	return ""
+}
+
 func (a *App) rss(f Feed) ([]Story, error) {
-	req, err := http.NewRequest("GET", f.URL, nil)
+	b, err := a.fetchPage(f.URL)
+	if err != nil {
+		return nil, err
+	}
+	return parseFeed(f, b), nil
+}
+
+func (a *App) fetchPage(target string) ([]byte, error) {
+	req, err := http.NewRequest("GET", target, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -481,10 +534,10 @@ func (a *App) rss(f Feed) ([]Story, error) {
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return nil, errors.New(resp.Status)
 	}
-	b, err := io.ReadAll(io.LimitReader(resp.Body, 5<<20))
-	if err != nil {
-		return nil, err
-	}
+	return io.ReadAll(io.LimitReader(resp.Body, 5<<20))
+}
+
+func parseFeed(f Feed, b []byte) []Story {
 	var out []Story
 	for _, m := range blocks.FindAllStringSubmatch(string(b), -1) {
 		block, kind := m[2], strings.ToLower(m[1])
@@ -536,7 +589,7 @@ func (a *App) rss(f Feed) ([]Story, error) {
 			out[i].Published = time.Now().Add(-time.Duration(i) * time.Minute)
 		}
 	}
-	return out, nil
+	return out
 }
 
 func parseTime(s string) (time.Time, error) {
