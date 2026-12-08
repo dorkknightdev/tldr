@@ -102,6 +102,34 @@ func (a *App) load() {
 	if a.store.Saved == nil {
 		a.store.Saved = map[string]bool{}
 	}
+	if saved, changed := migrateSaved(a.store.Saved); changed {
+		a.store.Saved = saved
+		if err := a.persist(); err != nil {
+			log.Printf("could not save updated bookmarks: %v", err)
+		}
+	}
+}
+
+// migrateSaved converts bookmarks saved under the old feed story ID format,
+// "feed-<feed name>-<link>", to "feed-<link>". The old IDs broke when a feed
+// was renamed, and two feeds with the same name shared IDs.
+func migrateSaved(saved map[string]bool) (map[string]bool, bool) {
+	out, changed := make(map[string]bool, len(saved)), false
+	for id, v := range saved {
+		if rest, ok := strings.CutPrefix(id, "feed-"); ok && !validArticleURL(rest) {
+			// Names can contain "-", so take the first "-" that is followed
+			// by an article URL.
+			for i := strings.Index(rest, "-"); i >= 0; i = strings.Index(rest, "-") {
+				rest = rest[i+1:]
+				if validArticleURL(rest) {
+					id, changed = "feed-"+rest, true
+					break
+				}
+			}
+		}
+		out[id] = out[id] || v
+	}
+	return out, changed
 }
 
 func (a *App) persist() error {
@@ -204,34 +232,14 @@ func (a *App) updateFeed(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Feed not found", 404)
 		return
 	}
-	prev, prevSaved := a.store.Feeds[idx], a.store.Saved
+	prev := a.store.Feeds[idx]
 	a.store.Feeds[idx] = f
-	if prev.Name != f.Name && prev.URL != defaults[0].URL {
-		a.store.Saved = renameSaved(prevSaved, prev.Name, f.Name)
-	}
 	if err := a.persist(); err != nil {
-		a.store.Feeds[idx], a.store.Saved = prev, prevSaved
+		a.store.Feeds[idx] = prev
 		http.Error(w, "Could not save changes", 500)
 		return
 	}
 	writeJSON(w, f)
-}
-
-// renameSaved returns a copy of saved with bookmarks for feed oldName moved to
-// newName. Feed story IDs embed the feed name ("feed-<name>-<link>"), so
-// without this a rename would orphan the feed's bookmarks.
-func renameSaved(saved map[string]bool, oldName, newName string) map[string]bool {
-	out := make(map[string]bool, len(saved))
-	oldPrefix, newPrefix := "feed-"+oldName+"-", "feed-"+newName+"-"
-	for id, v := range saved {
-		// The rest must be an article URL, so a feed named "A" doesn't claim
-		// bookmarks from a feed named "A-B".
-		if rest, ok := strings.CutPrefix(id, oldPrefix); ok && validArticleURL(rest) {
-			id = newPrefix + rest
-		}
-		out[id] = v
-	}
-	return out
 }
 
 func (a *App) deleteFeed(w http.ResponseWriter, r *http.Request) {
@@ -467,7 +475,9 @@ func (a *App) rss(f Feed) ([]Story, error) {
 			key = title
 		}
 		pub, _ := parseTime(published)
-		out = append(out, Story{ID: "feed-" + f.Name + "-" + key, Title: plain(title), URL: link, By: plain(author), Source: f.Name, Summary: plain(summary), Published: pub})
+		// The ID is the article link alone, so bookmarks don't depend on
+		// the feed's name or URL, which the reader can change.
+		out = append(out, Story{ID: "feed-" + key, Title: plain(title), URL: link, By: plain(author), Source: f.Name, Summary: plain(summary), Published: pub})
 	}
 	for i := range out {
 		if out[i].Published.IsZero() {
