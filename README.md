@@ -13,9 +13,10 @@ go run .
 ```
 
 Then open [http://localhost:8787](http://localhost:8787). The first launch adds
-Hacker News, The Verge, Ars Technica, and the GitHub Blog. Use the `+` beside
-Sources to add another publication with its RSS or Atom URL. Hover over a source
-and use ✎ to rename it or change its feed URL, or × to remove it. Bookmarks and
+Hacker News, The Verge, Ars Technica, the GitHub Blog, and BleepingComputer. Use
+the `+` beside Sources to add another publication with its RSS or Atom URL, or
+just its website address if the site advertises a feed. Hover over a source and
+use ✎ to rename it or change its feed URL, or × to remove it. Bookmarks and
 feed choices are stored in your operating system's app config directory under
 `tldr/library.json`.
 
