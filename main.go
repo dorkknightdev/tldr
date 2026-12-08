@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -37,9 +38,17 @@ type Feed struct {
 	URL  string `json:"url"`
 }
 type Store struct {
-	Feeds []Feed          `json:"feeds"`
-	Saved map[string]bool `json:"saved"`
+	// Version records which format library.json is in, so a one-time
+	// conversion such as migrateSaved runs once and never again.
+	Version int             `json:"version"`
+	Feeds   []Feed          `json:"feeds"`
+	Saved   map[string]bool `json:"saved"`
 }
+
+// storeVersion is the current library.json format. Version 1 changed feed
+// story IDs from "feed-<feed name>-<link>" to "feed-<link>".
+const storeVersion = 1
+
 type App struct {
 	mu     sync.Mutex
 	store  Store
@@ -93,43 +102,64 @@ func main() {
 
 func (a *App) load() {
 	b, err := os.ReadFile(a.path)
-	if err == nil {
-		_ = json.Unmarshal(b, &a.store)
-	}
+	loaded := err == nil && json.Unmarshal(b, &a.store) == nil
 	if a.store.Feeds == nil {
 		a.store.Feeds = append([]Feed{}, defaults...)
 	}
 	if a.store.Saved == nil {
 		a.store.Saved = map[string]bool{}
 	}
-	if saved, changed := migrateSaved(a.store.Saved); changed {
-		a.store.Saved = saved
+	if !loaded {
+		// A new library already uses the current format. (An unreadable file
+		// is left alone until the next change, as before.)
+		a.store.Version = storeVersion
+	} else if a.store.Version < 1 {
+		a.store.Saved = migrateSaved(a.store.Saved, a.store.Feeds)
+		a.store.Version = storeVersion
 		if err := a.persist(); err != nil {
 			log.Printf("could not save updated bookmarks: %v", err)
 		}
 	}
 }
 
-// migrateSaved converts bookmarks saved under the old feed story ID format,
+// migrateSaved converts bookmarks from the old feed story ID format,
 // "feed-<feed name>-<link>", to "feed-<link>". The old IDs broke when a feed
-// was renamed, and two feeds with the same name shared IDs.
-func migrateSaved(saved map[string]bool) (map[string]bool, bool) {
-	out, changed := make(map[string]bool, len(saved)), false
+// was renamed, and two feeds with the same name shared IDs. It only runs on
+// libraries older than version 1, so every "feed-" ID it sees is old.
+func migrateSaved(saved map[string]bool, feeds []Feed) map[string]bool {
+	// Try the longest names first, so a feed named "A-B" wins over "A".
+	names := make([]string, 0, len(feeds))
+	for _, f := range feeds {
+		names = append(names, f.Name)
+	}
+	slices.SortFunc(names, func(x, y string) int { return len(y) - len(x) })
+	out := make(map[string]bool, len(saved))
 	for id, v := range saved {
-		if rest, ok := strings.CutPrefix(id, "feed-"); ok && !validArticleURL(rest) {
-			// Names can contain "-", so take the first "-" that is followed
-			// by an article URL.
-			for i := strings.Index(rest, "-"); i >= 0; i = strings.Index(rest, "-") {
-				rest = rest[i+1:]
-				if validArticleURL(rest) {
-					id, changed = "feed-"+rest, true
-					break
-				}
-			}
+		if rest, ok := strings.CutPrefix(id, "feed-"); ok {
+			id = "feed-" + oldLink(rest, names)
 		}
 		out[id] = out[id] || v
 	}
-	return out, changed
+	return out
+}
+
+// oldLink returns the article link from the "<feed name>-<link>" part of an
+// old ID. Names can contain "-" and can even be URLs, so a current feed name
+// is matched first. For a feed that has since been removed, it falls back to
+// the first "-" followed by an article URL.
+func oldLink(rest string, names []string) string {
+	for _, n := range names {
+		if link, ok := strings.CutPrefix(rest, n+"-"); ok && validArticleURL(link) {
+			return link
+		}
+	}
+	for i := strings.Index(rest, "-"); i >= 0; i = strings.Index(rest, "-") {
+		rest = rest[i+1:]
+		if validArticleURL(rest) {
+			return rest
+		}
+	}
+	return rest
 }
 
 func (a *App) persist() error {
@@ -298,7 +328,10 @@ func (a *App) stories(w http.ResponseWriter, r *http.Request) {
 	a.mu.Unlock()
 	wanted := r.URL.Query().Get("source")
 	all := make([]Story, 0, 100)
-	type result struct{ stories []Story }
+	type result struct {
+		feed    int
+		stories []Story
+	}
 	results := make(chan result, len(feeds))
 	var wg sync.WaitGroup
 	for i, f := range feeds {
@@ -306,17 +339,21 @@ func (a *App) stories(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 		wg.Add(1)
-		go func(f Feed) {
+		go func(i int, f Feed) {
 			defer wg.Done()
 			stories, err := a.fetchFeed(f)
 			if err == nil {
-				results <- result{stories: stories}
+				results <- result{feed: i, stories: stories}
 			}
-		}(f)
+		}(i, f)
 	}
 	go func() { wg.Wait(); close(results) }()
+	byFeed := make([][]Story, len(feeds))
 	for result := range results {
-		all = append(all, result.stories...)
+		byFeed[result.feed] = result.stories
+	}
+	for _, s := range byFeed {
+		all = append(all, s...)
 	}
 	if wanted == "saved" {
 		all = all[:0]
@@ -334,6 +371,14 @@ func (a *App) stories(w http.ResponseWriter, r *http.Request) {
 		}
 		all = filtered
 	}
+	// Story IDs come from the article link, so the same article in two feeds
+	// has one ID. Show it once, from the source listed first in the sidebar.
+	seen := map[string]bool{}
+	all = slices.DeleteFunc(all, func(s Story) bool {
+		dup := seen[s.ID]
+		seen[s.ID] = true
+		return dup
+	})
 	for i := range all {
 		all[i].Summary = plain(all[i].Summary)
 	}
