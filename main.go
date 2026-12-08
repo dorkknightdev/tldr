@@ -74,6 +74,7 @@ func main() {
 	mux.HandleFunc("GET /api/stories", a.stories)
 	mux.HandleFunc("GET /api/feeds", a.getFeeds)
 	mux.HandleFunc("POST /api/feeds", a.addFeed)
+	mux.HandleFunc("PUT /api/feeds", a.updateFeed)
 	mux.HandleFunc("DELETE /api/feeds", a.deleteFeed)
 	mux.HandleFunc("POST /api/saved", a.toggleSaved)
 	mux.HandleFunc("GET /api/saved", a.getSaved)
@@ -158,6 +159,81 @@ func (a *App) addFeed(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, f)
 }
 
+// updateFeed renames a feed and/or points it at a new URL. The feed to change
+// is chosen by its current URL in the query string; the body holds the new
+// name and URL.
+func (a *App) updateFeed(w http.ResponseWriter, r *http.Request) {
+	oldURL := r.URL.Query().Get("url")
+	var f Feed
+	if err := json.NewDecoder(r.Body).Decode(&f); err != nil {
+		http.Error(w, "Invalid feed", 400)
+		return
+	}
+	f.URL = strings.TrimSpace(f.URL)
+	f.Name = strings.TrimSpace(f.Name)
+	if oldURL == defaults[0].URL && f.URL != oldURL {
+		http.Error(w, "The Hacker News link cannot be changed", 400)
+		return
+	}
+	u, err := url.ParseRequestURI(f.URL)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") {
+		http.Error(w, "Enter a valid http or https feed URL", 400)
+		return
+	}
+	if f.Name == "" {
+		f.Name = u.Hostname()
+	}
+	if f.URL != oldURL {
+		if _, err := a.rss(f); err != nil {
+			http.Error(w, "Could not read that feed: "+err.Error(), 400)
+			return
+		}
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	idx := -1
+	for i, old := range a.store.Feeds {
+		if old.URL == oldURL {
+			idx = i
+		} else if old.URL == f.URL {
+			http.Error(w, "Feed already added", 409)
+			return
+		}
+	}
+	if idx < 0 {
+		http.Error(w, "Feed not found", 404)
+		return
+	}
+	prev, prevSaved := a.store.Feeds[idx], a.store.Saved
+	a.store.Feeds[idx] = f
+	if prev.Name != f.Name && prev.URL != defaults[0].URL {
+		a.store.Saved = renameSaved(prevSaved, prev.Name, f.Name)
+	}
+	if err := a.persist(); err != nil {
+		a.store.Feeds[idx], a.store.Saved = prev, prevSaved
+		http.Error(w, "Could not save changes", 500)
+		return
+	}
+	writeJSON(w, f)
+}
+
+// renameSaved returns a copy of saved with bookmarks for feed oldName moved to
+// newName. Feed story IDs embed the feed name ("feed-<name>-<link>"), so
+// without this a rename would orphan the feed's bookmarks.
+func renameSaved(saved map[string]bool, oldName, newName string) map[string]bool {
+	out := make(map[string]bool, len(saved))
+	oldPrefix, newPrefix := "feed-"+oldName+"-", "feed-"+newName+"-"
+	for id, v := range saved {
+		// The rest must be an article URL, so a feed named "A" doesn't claim
+		// bookmarks from a feed named "A-B".
+		if rest, ok := strings.CutPrefix(id, oldPrefix); ok && validArticleURL(rest) {
+			id = newPrefix + rest
+		}
+		out[id] = v
+	}
+	return out
+}
+
 func (a *App) deleteFeed(w http.ResponseWriter, r *http.Request) {
 	feedURL := r.URL.Query().Get("url")
 	a.mu.Lock()
@@ -224,13 +300,7 @@ func (a *App) stories(w http.ResponseWriter, r *http.Request) {
 		wg.Add(1)
 		go func(f Feed) {
 			defer wg.Done()
-			var stories []Story
-			var err error
-			if f.URL == defaults[0].URL {
-				stories, err = a.hackerNews()
-			} else {
-				stories, err = a.rss(f)
-			}
+			stories, err := a.fetchFeed(f)
 			if err == nil {
 				results <- result{stories: stories}
 			}
@@ -244,14 +314,7 @@ func (a *App) stories(w http.ResponseWriter, r *http.Request) {
 		all = all[:0]
 		// Saved IDs are resolved from current feeds; an unavailable item stays safely bookmarked.
 		for _, f := range feeds {
-			var s []Story
-			var e error
-			if f.URL == defaults[0].URL {
-				s, e = a.hackerNews()
-			} else {
-				s, e = a.rss(f)
-			}
-			if e == nil {
+			if s, e := a.fetchFeed(f); e == nil {
 				all = append(all, s...)
 			}
 		}
@@ -268,6 +331,19 @@ func (a *App) stories(w http.ResponseWriter, r *http.Request) {
 	}
 	sort.SliceStable(all, func(i, j int) bool { return all[i].Published.After(all[j].Published) })
 	writeJSON(w, all)
+}
+
+// fetchFeed loads a feed's stories, using the Hacker News API for the built-in
+// Hacker News feed and RSS/Atom parsing for everything else.
+func (a *App) fetchFeed(f Feed) ([]Story, error) {
+	if f.URL != defaults[0].URL {
+		return a.rss(f)
+	}
+	stories, err := a.hackerNews()
+	for i := range stories {
+		stories[i].Source = f.Name // it may have been renamed
+	}
+	return stories, err
 }
 
 type hnItem struct {
