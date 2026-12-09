@@ -12,7 +12,7 @@ Requires Go 1.26 or newer.
 go run .
 ```
 
-Then open [http://localhost:8787](http://localhost:8787). The first launch adds
+Then open [http://localhost:8537](http://localhost:8537). The first launch adds
 Hacker News, The Verge, Ars Technica, the GitHub Blog, and BleepingComputer. When
 a newer version adds a default source, your existing library gets it the next
 time TLDR starts. A default you've removed doesn't come back. Use
@@ -49,7 +49,7 @@ Then start it from anywhere:
 tldr
 ```
 
-As with `go run .`, open [http://localhost:8787](http://localhost:8787), or the
+As with `go run .`, open [http://localhost:8537](http://localhost:8537), or the
 port set in `TLDR_PORT`.
 
 `go install` puts the binary in `$(go env GOPATH)/bin` (or `$GOBIN` if set).
