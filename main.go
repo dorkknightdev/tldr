@@ -108,7 +108,7 @@ func main() {
 	mux.HandleFunc("DELETE /api/feeds", a.deleteFeed)
 	mux.HandleFunc("POST /api/saved", a.toggleSaved)
 	mux.HandleFunc("GET /api/saved", a.getSaved)
-	port := "8787"
+	port := "8537"
 	if override := os.Getenv("TLDR_PORT"); override != "" {
 		n, err := strconv.Atoi(override)
 		if err != nil || n < 1 || n > 65535 {
