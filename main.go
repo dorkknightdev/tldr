@@ -70,6 +70,7 @@ var defaults = []Feed{
 	{Name: "Ars Technica", URL: "https://feeds.arstechnica.com/arstechnica/index"},
 	{Name: "GitHub Blog", URL: "https://github.blog/feed/"},
 	{Name: "BleepingComputer", URL: "https://www.bleepingcomputer.com/feed/"},
+	{Name: "404 Media", URL: "https://www.404media.co/rss/"},
 }
 
 // originalDefaults is how many of defaults existed before libraries recorded
