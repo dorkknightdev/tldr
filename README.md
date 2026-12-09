@@ -4,6 +4,8 @@ TLDR is a small, local-first tech news reader. It brings Hacker News and RSS or
 Atom publications into one clean reading view. Feeds and bookmarks are saved
 on your computer.
 
+![TLDR showing stories from its default sources](docs/screenshot.png)
+
 ## Run
 
 Requires Go 1.26 or newer.
