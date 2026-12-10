@@ -444,44 +444,47 @@ func (a *App) stories(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, all)
 }
 
-// A Fetcher reads stories from a site that needs more than RSS or Atom
-// parsing, usually because the site has an API with details its feed lacks,
-// such as points and comment counts. To support a new site, implement Fetcher
-// and add it to fetchers.
+// A Fetcher knows how to read one kind of source, such as RSS and Atom feeds
+// or a site's API. To support a new kind, implement Fetcher and add it to
+// fetchers.
 type Fetcher interface {
 	// Handles reports whether this fetcher reads the feed at u.
 	Handles(u *url.URL) bool
+	// Resolve checks f before it is saved and returns the feed to save. It
+	// may change f.URL, for example to the feed a website's home page
+	// advertises.
+	Resolve(a *App, f Feed) (Feed, error)
 	// Fetch loads f's current stories. Each story's Source should be f.Name,
 	// since the reader may have renamed the feed.
 	Fetch(a *App, f Feed) ([]Story, error)
 }
 
-// fetchers are checked in order; feeds no fetcher handles are read as RSS or
-// Atom.
-var fetchers = []Fetcher{hackerNews{}}
+// fetchers are checked in order and the first that handles a feed's URL reads
+// it. rssFeed handles every URL, so it must stay last.
+var fetchers = []Fetcher{hackerNews{}, rssFeed{}}
 
-// fetcherFor returns the Fetcher that handles feedURL, or nil if it should be
-// read as RSS or Atom.
+// fetcherFor returns the Fetcher that reads the feed at feedURL.
 func fetcherFor(feedURL string) Fetcher {
 	u, err := url.Parse(feedURL)
 	if err != nil {
-		return nil
+		u = &url.URL{} // only a catch-all like rssFeed will claim it
 	}
 	for _, fe := range fetchers {
 		if fe.Handles(u) {
 			return fe
 		}
 	}
-	return nil
+	panic("no fetcher handles " + feedURL + "; rssFeed must be last in fetchers")
 }
 
-// fetchFeed loads a feed's stories with the Fetcher that handles it, or by
-// parsing it as RSS or Atom.
+// fetchFeed loads a feed's current stories.
 func (a *App) fetchFeed(f Feed) ([]Story, error) {
-	if fe := fetcherFor(f.URL); fe != nil {
-		return fe.Fetch(a, f)
-	}
-	return a.rss(f)
+	return fetcherFor(f.URL).Fetch(a, f)
+}
+
+// resolveFeed checks a feed before it is saved; see Fetcher.Resolve.
+func (a *App) resolveFeed(f Feed) (Feed, error) {
+	return fetcherFor(f.URL).Resolve(a, f)
 }
 
 // hackerNews reads the Hacker News front page through its API, because the
@@ -490,6 +493,16 @@ type hackerNews struct{}
 
 func (hackerNews) Handles(u *url.URL) bool {
 	return u.Hostname() == "news.ycombinator.com"
+}
+
+// Resolve checks that the API returns stories. Every Hacker News URL reads
+// the same front page, so f is saved as given.
+func (h hackerNews) Resolve(a *App, f Feed) (Feed, error) {
+	stories, err := h.Fetch(a, f)
+	if err == nil && len(stories) == 0 {
+		err = errors.New("no stories found there")
+	}
+	return f, err
 }
 
 type hnItem struct {
@@ -557,18 +570,16 @@ func value(block, name string) string {
 	return html.UnescapeString(strings.TrimSpace(m[1]))
 }
 
-// resolveFeed checks that f.URL has stories before it is saved. A website's
-// home page loads fine but has no stories, so when given one it follows the
-// page's <link rel="alternate"> feed link instead of saving an empty source.
-// A URL that a Fetcher handles is checked with that Fetcher instead.
-func (a *App) resolveFeed(f Feed) (Feed, error) {
-	if fe := fetcherFor(f.URL); fe != nil {
-		stories, err := fe.Fetch(a, f)
-		if err == nil && len(stories) == 0 {
-			err = errors.New("no stories found there")
-		}
-		return f, err
-	}
+// rssFeed reads RSS and Atom feeds. It handles every URL, so it is the
+// fallback for sources no other Fetcher claims.
+type rssFeed struct{}
+
+func (rssFeed) Handles(*url.URL) bool { return true }
+
+// Resolve checks that f.URL has stories. A website's home page loads fine but
+// has no stories, so when given one it follows the page's
+// <link rel="alternate"> feed link instead of saving an empty source.
+func (rssFeed) Resolve(a *App, f Feed) (Feed, error) {
 	b, final, err := a.fetchPage(f.URL)
 	if err != nil {
 		return f, err
@@ -616,7 +627,7 @@ func feedLink(page []byte, base string) string {
 	return ""
 }
 
-func (a *App) rss(f Feed) ([]Story, error) {
+func (rssFeed) Fetch(a *App, f Feed) ([]Story, error) {
 	b, _, err := a.fetchPage(f.URL)
 	if err != nil {
 		return nil, err
