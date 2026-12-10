@@ -193,7 +193,6 @@
     .modal label { display: block; font: 10px var(--mono); color: var(--soft); text-transform: uppercase; letter-spacing: .08em; margin: 14px 0 6px }
     .modal input { width: 100%; border: 1px solid var(--line); border-radius: 6px; padding: 10px 11px; background: var(--surface); outline: 0; font-size: 12px }
     .modal input:focus { border-color: var(--focus) }
-    .modal input:disabled { color: var(--muted) }
     .modal-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 20px }
     .modal-actions button { border: 1px solid var(--line); background: var(--surface); border-radius: 6px; padding: 9px 13px; font-size: 12px }
     .modal-actions .primary { color: var(--on-accent); background: var(--green); border-color: var(--green) }
@@ -442,8 +441,6 @@
       $('#modalSubmit').textContent = f ? 'Save changes' : 'Add feed';
       $('#feedName').value = f ? f.name : '';
       $('#feedURL').value = f ? f.url : '';
-      // Hacker News is read through its API, so only its name can change.
-      $('#feedURL').disabled = !!f && f.url === 'https://news.ycombinator.com/';
       $('#modal').classList.add('open');
       $('#feedName').focus()
     }

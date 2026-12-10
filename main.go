@@ -296,10 +296,6 @@ func (a *App) updateFeed(w http.ResponseWriter, r *http.Request) {
 	}
 	f.URL = strings.TrimSpace(f.URL)
 	f.Name = strings.TrimSpace(f.Name)
-	if oldURL == defaults[0].URL && f.URL != oldURL {
-		http.Error(w, "The Hacker News link cannot be changed", 400)
-		return
-	}
 	u, err := url.ParseRequestURI(f.URL)
 	if err != nil || (u.Scheme != "http" && u.Scheme != "https") {
 		http.Error(w, "Enter a valid http or https feed URL", 400)
@@ -449,17 +445,52 @@ func (a *App) stories(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, all)
 }
 
-// fetchFeed loads a feed's stories, using the Hacker News API for the built-in
-// Hacker News feed and RSS/Atom parsing for everything else.
+// A Fetcher reads stories from a site that needs more than RSS or Atom
+// parsing, usually because the site has an API with details its feed lacks,
+// such as points and comment counts. To support a new site, implement Fetcher
+// and add it to fetchers.
+type Fetcher interface {
+	// Handles reports whether this fetcher reads the feed at u.
+	Handles(u *url.URL) bool
+	// Fetch loads f's current stories. Each story's Source should be f.Name,
+	// since the reader may have renamed the feed.
+	Fetch(a *App, f Feed) ([]Story, error)
+}
+
+// fetchers are checked in order; feeds no fetcher handles are read as RSS or
+// Atom.
+var fetchers = []Fetcher{hackerNews{}}
+
+// fetcherFor returns the Fetcher that handles feedURL, or nil if it should be
+// read as RSS or Atom.
+func fetcherFor(feedURL string) Fetcher {
+	u, err := url.Parse(feedURL)
+	if err != nil {
+		return nil
+	}
+	for _, fe := range fetchers {
+		if fe.Handles(u) {
+			return fe
+		}
+	}
+	return nil
+}
+
+// fetchFeed loads a feed's stories with the Fetcher that handles it, or by
+// parsing it as RSS or Atom.
 func (a *App) fetchFeed(f Feed) ([]Story, error) {
-	if f.URL != defaults[0].URL {
-		return a.rss(f)
+	if fe := fetcherFor(f.URL); fe != nil {
+		return fe.Fetch(a, f)
 	}
-	stories, err := a.hackerNews()
-	for i := range stories {
-		stories[i].Source = f.Name // it may have been renamed
-	}
-	return stories, err
+	return a.rss(f)
+}
+
+// hackerNews reads the Hacker News front page through its API, because the
+// RSS feed has no points, comment counts or authors.
+type hackerNews struct{}
+
+func (hackerNews) Handles(u *url.URL) bool {
+	return u.Hostname() == "news.ycombinator.com"
 }
 
 type hnItem struct {
@@ -472,7 +503,7 @@ type hnItem struct {
 	Time        int64  `json:"time"`
 }
 
-func (a *App) hackerNews() ([]Story, error) {
+func (hackerNews) Fetch(a *App, f Feed) ([]Story, error) {
 	var ids []int
 	if err := a.fetchJSON("https://hacker-news.firebaseio.com/v0/topstories.json?print=pretty", &ids); err != nil {
 		return nil, err
@@ -495,7 +526,7 @@ func (a *App) hackerNews() ([]Story, error) {
 				if link == "" {
 					link = fmt.Sprintf("https://news.ycombinator.com/item?id=%d", id)
 				}
-				out <- Story{ID: fmt.Sprintf("hn-%d", id), Title: item.Title, URL: link, By: item.By, Source: "Hacker News", SourceID: "0", Points: item.Score, Comments: item.Descendants, Published: time.Unix(item.Time, 0)}
+				out <- Story{ID: fmt.Sprintf("hn-%d", id), Title: item.Title, URL: link, By: item.By, Source: f.Name, SourceID: "0", Points: item.Score, Comments: item.Descendants, Published: time.Unix(item.Time, 0)}
 			}
 		}(id)
 	}
@@ -530,7 +561,15 @@ func value(block, name string) string {
 // resolveFeed checks that f.URL has stories before it is saved. A website's
 // home page loads fine but has no stories, so when given one it follows the
 // page's <link rel="alternate"> feed link instead of saving an empty source.
+// A URL that a Fetcher handles is checked with that Fetcher instead.
 func (a *App) resolveFeed(f Feed) (Feed, error) {
+	if fe := fetcherFor(f.URL); fe != nil {
+		stories, err := fe.Fetch(a, f)
+		if err == nil && len(stories) == 0 {
+			err = errors.New("no stories found there")
+		}
+		return f, err
+	}
 	b, final, err := a.fetchPage(f.URL)
 	if err != nil {
 		return f, err
