@@ -325,7 +325,7 @@
     function renderFeeds() {
       // Selecting, editing and removing are separate native buttons so each
       // can be reached and pressed from the keyboard.
-      $('#feedList').innerHTML = feeds.map((f, i) => `<div class="feedrow" data-source="${i}"><button class="feed-select" title="${esc(f.name)}"><i class="feed-dot"></i><span class="feedname">${esc(f.name)}</span></button><button class="feed-edit" title="Edit publication" aria-label="Edit ${esc(f.name)}">✎</button>${f.url==='https://news.ycombinator.com/'?'':`<button class="feed-remove" title="Remove publication" aria-label="Remove ${esc(f.name)}">×</button>`}</div>`).join('');
+      $('#feedList').innerHTML = feeds.map((f, i) => `<div class="feedrow" data-source="${i}"><button class="feed-select" title="${esc(f.name)}"><i class="feed-dot"></i><span class="feedname">${esc(f.name)}</span></button><button class="feed-edit" title="Edit publication" aria-label="Edit ${esc(f.name)}">✎</button><button class="feed-remove" title="Remove publication" aria-label="Remove ${esc(f.name)}">×</button></div>`).join('');
       $$('.feedrow').forEach(b => {
         b.querySelector('.feed-select').onclick = () => {
           source = b.dataset.source;

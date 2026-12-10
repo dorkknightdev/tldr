@@ -343,10 +343,6 @@ func (a *App) deleteFeed(w http.ResponseWriter, r *http.Request) {
 	feedURL := r.URL.Query().Get("url")
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	if feedURL == defaults[0].URL {
-		http.Error(w, "Hacker News cannot be removed", 400)
-		return
-	}
 	filtered := make([]Feed, 0, len(a.store.Feeds))
 	for _, f := range a.store.Feeds {
 		if f.URL != feedURL {
