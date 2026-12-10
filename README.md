@@ -27,6 +27,10 @@ use ✎ to rename it or change its feed URL, or × to remove it. Bookmarks and
 feed choices are stored in your operating system's app config directory under
 `tldr/library.json`.
 
+TLDR runs on port 8537 because those digits spell TLDR on a phone keypad. It
+used to run on 8787, but Artex uses that port, and so do `wrangler dev` and
+RStudio Server.
+
 To use a different port, set `TLDR_PORT`:
 
 ```sh
