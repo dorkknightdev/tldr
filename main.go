@@ -491,8 +491,12 @@ func (a *App) resolveFeed(f Feed) (Feed, error) {
 // RSS feed has no points, comment counts or authors.
 type hackerNews struct{}
 
+// Handles matches only the front page. Other Hacker News URLs, such as
+// news.ycombinator.com/rss, are read as RSS: story IDs differ between the two
+// ("feed-<link>" for RSS, "hn-<id>" for the API), so moving an existing RSS
+// subscription to the API would orphan its bookmarks.
 func (hackerNews) Handles(u *url.URL) bool {
-	return u.Hostname() == "news.ycombinator.com"
+	return u.Hostname() == "news.ycombinator.com" && (u.Path == "" || u.Path == "/")
 }
 
 // Resolve checks that the API returns stories. Every Hacker News URL reads
