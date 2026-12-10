@@ -4,7 +4,10 @@ TLDR is a small, local-first tech news reader. It brings Hacker News and RSS or
 Atom publications into one clean reading view. Feeds and bookmarks are saved
 on your computer.
 
-![TLDR showing stories from its default sources](docs/screenshot.png)
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshot-dark.png">
+  <img alt="TLDR showing stories from its default sources" src="docs/screenshot-light.png">
+</picture>
 
 ## Run
 
