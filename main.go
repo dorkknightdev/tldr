@@ -27,7 +27,6 @@ type Story struct {
 	URL       string    `json:"url"`
 	By        string    `json:"by"`
 	Source    string    `json:"source"`
-	SourceID  string    `json:"sourceId"`
 	Points    int       `json:"points"`
 	Comments  int       `json:"comments"`
 	Published time.Time `json:"published"`
@@ -526,7 +525,7 @@ func (hackerNews) Fetch(a *App, f Feed) ([]Story, error) {
 				if link == "" {
 					link = fmt.Sprintf("https://news.ycombinator.com/item?id=%d", id)
 				}
-				out <- Story{ID: fmt.Sprintf("hn-%d", id), Title: item.Title, URL: link, By: item.By, Source: f.Name, SourceID: "0", Points: item.Score, Comments: item.Descendants, Published: time.Unix(item.Time, 0)}
+				out <- Story{ID: fmt.Sprintf("hn-%d", id), Title: item.Title, URL: link, By: item.By, Source: f.Name, Points: item.Score, Comments: item.Descendants, Published: time.Unix(item.Time, 0)}
 			}
 		}(id)
 	}
